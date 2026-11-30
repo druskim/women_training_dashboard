@@ -836,15 +836,29 @@ function mergeWithMissed(hr, missedLoad) {
 //  DATA LOADING
 // ============================================================
 
-function fetchCSV(url, label) {
-  return new Promise((resolve, reject) => {
-    Papa.parse(url, {
-      download: true,
-      skipEmptyLines: true,
-      complete: r => resolve(r.data),
-      error: (e) => reject(new Error(`Failed to load ${label}: ${e.type || e.message || 'Network/CORS error — the URL may be blocked or unreachable'}`)),
-    });
-  });
+// Fetched with cache: 'no-cache' so the browser always checks for a newer file; otherwise it can
+// keep showing an old copy of the HR data after a sync.
+async function fetchCSV(url, label) {
+  let resp;
+  try {
+    resp = await fetch(url, { cache: 'no-cache' });
+  } catch (e) {
+    throw new Error(`Failed to load ${label}: Network/CORS error — the URL may be blocked or unreachable`);
+  }
+  if (!resp.ok) throw new Error(`Failed to load ${label}: HTTP ${resp.status}`);
+  return Papa.parse(await resp.text(), { skipEmptyLines: true }).data;
+}
+
+// Newest date in the HR rows ('YYYY-MM-DD' from time_stamp), or null
+function latestHRDate(rows) {
+  const col = rows[0]?.indexOf('time_stamp') ?? -1;
+  if (col < 0) return null;
+  let latest = null;
+  for (let i = 1; i < rows.length; i++) {
+    const d = rows[i][col]?.slice(0, 10);
+    if (d && (!latest || d > latest)) latest = d;
+  }
+  return latest;
 }
 
 // The IPP file is optional: if it can't load, the dashboard still works (no roster filter, no plans).
@@ -2653,8 +2667,12 @@ async function loadData() {
       renderTeam();
     }
 
-    document.getElementById('last-updated').textContent =
-      'Last updated: ' + new Date().toLocaleTimeString();
+    // Show how recent the HR data is, not just when the page loaded, so a stale sync is visible
+    const hrThrough = latestHRDate(hrRows);
+    const lastUpdated = document.getElementById('last-updated');
+    lastUpdated.textContent = (hrThrough ? `HR data through ${fmtDate(hrThrough)} · ` : '')
+      + 'Loaded ' + new Date().toLocaleTimeString();
+    lastUpdated.title = 'Newest heart-rate minute in the synced file, and when this page last fetched it';
 
   } catch (err) {
     const banner = document.getElementById('error-banner');
