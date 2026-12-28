@@ -430,6 +430,7 @@
           <div class="zone-item"><div class="zone-dot zone-green"></div>Green 70–79%</div>
           <div class="zone-item"><div class="zone-dot zone-yellow"></div>Yellow 80–89%</div>
           <div class="zone-item"><div class="zone-dot zone-red"></div>Red 90–100%</div>
+          <div class="zone-item" id="zone-max-hr" style="color:var(--muted)"></div>
         </div>
       </div>
       <div class="chart-card">
@@ -1119,6 +1120,26 @@ function processHR(rows) {
     FILE: h.indexOf('file_name'),
   };
 
+  // Each athlete's max HR comes from their own recordings, not Myzone's hr_peak_myzone
+  // (that column is a 200 placeholder for almost everyone). We take the second-highest
+  // session peak so one glitchy session (e.g. a strap stuck at 204) can't set the max.
+  // An athlete with only one session uses that peak; with no usable HR, the Myzone value.
+  const peaksByAthlete = {}; // athlete → { sid → peak HR }
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r[C.FILE] || !r[C.SID]) continue;
+    const hr = parseFloat(r[C.HR]);
+    if (!(hr > 0)) continue;
+    const athlete = resolveAlias(normalizeFromFile(r[C.FILE]));
+    const p = peaksByAthlete[athlete] || (peaksByAthlete[athlete] = {});
+    if (!(p[r[C.SID]] >= hr)) p[r[C.SID]] = hr;
+  }
+  ATHLETE_MAX_HR = {};
+  for (const [athlete, bySession] of Object.entries(peaksByAthlete)) {
+    const peaks = Object.values(bySession).sort((a, b) => b - a);
+    ATHLETE_MAX_HR[athlete] = peaks[1] || peaks[0];
+  }
+
   // Build per-session aggregates first
   const sessions = {};
   // An athlete can only record one minute at a time, so a repeated athlete + timestamp is a
@@ -1148,17 +1169,16 @@ function processHR(rows) {
         sid,
         type: r[C.TYPE] || '',
         date: r[C.TS]?.split('T')[0] || '',
-        maxHR: parseFloat(r[C.MHR]) || 0,
+        maxHR: ATHLETE_MAX_HR[athlete] || parseFloat(r[C.MHR]) || 0,
         meps: 0,
         mepsByZone: { grey:0, blue:0, green:0, yellow:0, red:0 },
         minutes: 0,
       };
     }
     const s = sessions[key];
-    const mhr = parseFloat(r[C.MHR]) || s.maxHR;
-    if (mhr > s.maxHR) s.maxHR = mhr;
+    if (!s.maxHR) s.maxHR = parseFloat(r[C.MHR]) || 0;
     const hr = parseFloat(r[C.HR]);
-    const zone = getZone(hr, s.maxHR || mhr);
+    const zone = getZone(hr, s.maxHR);
     if (zone) {
       const m = ZONE_MEPS[zone];
       s.meps += m;
@@ -1331,6 +1351,7 @@ function calcACWR(hrWeeks, weekKey) {
 let ATHLETES = {};   // keyed by normalised name
 let HR_DATA = {};
 let HR_DUPLICATES = []; // HR rows skipped as repeats of an already-counted athlete-minute
+let ATHLETE_MAX_HR = {}; // athlete → max HR used for zones (second-highest session peak)
 let Q_DATA  = {};
 
 let IPP_DATA = null; // parsed ipp_data.json, or null if it failed to load
@@ -2509,6 +2530,9 @@ function renderIndividual(an) {
   document.getElementById('metric-btn-hours').classList.remove('active');
 
   makeLoadChart(weekLabels, hrWeekData, 'month');
+  const maxHrEl = document.getElementById('zone-max-hr');
+  maxHrEl.textContent = ATHLETE_MAX_HR[an] ? `% of max HR ${ATHLETE_MAX_HR[an]} bpm (from recorded sessions)` : '';
+  maxHrEl.title = 'Second-highest session peak recorded this season, so one glitchy reading cannot set it';
 
   // ACWR chart
   const hoursData = hrWeekData.map(w => w && w.minutes > 0 ? parseFloat((w.minutes / 60).toFixed(2)) : null);
